@@ -1,0 +1,101 @@
+name: Observe action test
+
+# Calls the observe-deployment composite action the way a customer would, against a private MCP
+# server started on the runner (PoC-only; a customer uses the managed server through mcp-server-url).
+# Constant demo query on the demous tenant: release k8s-demo/release-now, expected verdict healthy.
+# Manual trigger only. Locally:
+#   export DOCKER_HOST=unix://$HOME/.rd/docker.sock; set -a; . ./.env; set +a
+#   export LLM_CA_PEM="$(cat .certs/rhaiis-ingress-ca.pem)"
+#   act workflow_dispatch -W .github/workflows/observe-action-test.yml \
+#     --container-architecture linux/arm64 -P ubuntu-latest=catthehacker/ubuntu:act-latest --pull=false \
+#     -s INSTANA_API_TOKEN -s INSTANA_BASE_URL -s LLM_BASE_URL -s LLM_MODEL -s LLM_API_KEY -s LLM_CA_PEM
+
+on:
+  workflow_dispatch:
+    inputs:
+      service-name:
+        description: Application or service to observe
+        default: Instana sample k8s demo
+      release-name:
+        description: Release name in Instana
+        default: k8s-demo/release-now
+      scope-type:
+        description: service or application
+        default: application
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4   # under act this step copies the local project into the container
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Require secrets
+        env:
+          INSTANA_API_TOKEN: ${{ secrets.INSTANA_API_TOKEN }}
+          INSTANA_BASE_URL: ${{ secrets.INSTANA_BASE_URL }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_CA_PEM: ${{ secrets.LLM_CA_PEM }}
+        run: |
+          missing=""
+          for v in INSTANA_API_TOKEN INSTANA_BASE_URL LLM_BASE_URL LLM_MODEL LLM_API_KEY LLM_CA_PEM; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::missing secrets:$missing"
+            exit 1
+          fi
+
+      - name: Start a private MCP server (no fallback credentials)
+        env:
+          # Keep uv out of the checkout's .venv: under act that folder is a copy of the macOS one.
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/mcp-venv
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          ( INSTANA_API_TOKEN="" INSTANA_BASE_URL="" nohup uv run src/core/server.py \
+              --transport streamable-http --host 127.0.0.1 --port 8083 \
+              > "$RUNNER_TEMP/mcp-server.log" 2>&1 & )
+          for i in $(seq 1 90); do
+            code=$(curl -s -m 2 -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8083/mcp \
+              -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
+              -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}') || true
+            [ "$code" = "200" ] && { echo "server ready after ${i}s"; exit 0; }
+            sleep 1
+          done
+          echo "::error::server not ready"; tail -20 "$RUNNER_TEMP/mcp-server.log"; exit 1
+
+      - id: observe
+        uses: ./.github/actions/observe-deployment
+        with:
+          service-name: ${{ inputs.service-name }}
+          release-name: ${{ inputs.release-name }}
+          scope-type: ${{ inputs.scope-type }}
+          mcp-server-url: http://127.0.0.1:8083/mcp
+          instana-api-token: ${{ secrets.INSTANA_API_TOKEN }}
+          instana-base-url: ${{ secrets.INSTANA_BASE_URL }}
+          llm-base-url: ${{ secrets.LLM_BASE_URL }}
+          llm-model: ${{ secrets.LLM_MODEL }}
+          llm-api-key: ${{ secrets.LLM_API_KEY }}
+          llm-ca-bundle: ${{ secrets.LLM_CA_PEM }}
+          fail-on: never
+
+      - name: Show the action outputs and the brief
+        if: always()
+        env:
+          HEALTH: ${{ steps.observe.outputs.health-status }}
+          REASON: ${{ steps.observe.outputs.reason }}
+          BRIEF: ${{ steps.observe.outputs.brief-path }}
+        run: |
+          echo "health-status=$HEALTH reason=$REASON brief-path=$BRIEF"
+          [ -n "$BRIEF" ] && [ -f "$BRIEF" ] && cat "$BRIEF"
+          echo "MCP calls seen by the server:"
+          grep -E "MCP tool call" "$RUNNER_TEMP/mcp-server.log" | sed -E 's/[A-Za-z0-9_-]{40,}/***/g' | tail -15 || true
+          [ "$HEALTH" = "healthy" ]
