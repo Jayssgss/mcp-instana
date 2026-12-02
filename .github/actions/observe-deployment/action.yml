@@ -1,0 +1,97 @@
+name: Observe deployment
+description: >
+  After a deploy, ask an AI agent how a service performs after a release, using the Instana MCP
+  server. Posts an advisory PR comment (and job summary) and exposes the verdict as an output.
+  Never approves or blocks anything unless fail-on is set.
+
+inputs:
+  service-name:
+    description: Service (or application) to observe.
+    required: true
+  release-name:
+    description: Name of the release created in Instana for this deploy.
+    required: true
+  scope-type:
+    description: "service or application."
+    required: false
+    default: service
+  mcp-server-url:
+    description: URL of the Instana MCP server (streamable-http), for example https://host/mcp.
+    required: true
+  instana-api-token:
+    description: Instana API token. Pass a secret, without quotes.
+    required: true
+  instana-base-url:
+    description: Instana tenant URL, for example https://tenant-unit.instana.io (no quotes).
+    required: true
+  llm-base-url:
+    description: OpenAI-compatible API root including /v1.
+    required: true
+  llm-model:
+    description: Model name.
+    required: true
+  llm-api-key:
+    description: API key for the model. Pass a secret.
+    required: true
+  llm-ca-bundle:
+    description: Optional PEM text of a private CA that signs the model endpoint.
+    required: false
+    default: ""
+  wait-seconds:
+    description: Seconds to wait before observing, so the release has data.
+    required: false
+    default: "0"
+  fail-on:
+    description: "never (default), degraded or critical. The step fails only on a match."
+    required: false
+    default: never
+  github-token:
+    description: Token used to comment on the PR. Needs pull-requests write permission.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  health-status:
+    description: healthy, degraded, critical or unknown.
+    value: ${{ steps.observe.outputs.health-status }}
+  reason:
+    description: Reason code when health-status is unknown.
+    value: ${{ steps.observe.outputs.reason }}
+  brief-path:
+    description: Path of the generated Markdown brief.
+    value: ${{ steps.observe.outputs.brief-path }}
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@v5
+
+    - name: Observe deployment
+      id: observe
+      shell: bash
+      env:
+        INSTANA_API_TOKEN: ${{ inputs.instana-api-token }}
+        INSTANA_BASE_URL: ${{ inputs.instana-base-url }}
+        MCP_SERVER_URL: ${{ inputs.mcp-server-url }}
+        LLM_BASE_URL: ${{ inputs.llm-base-url }}
+        LLM_MODEL: ${{ inputs.llm-model }}
+        LLM_API_KEY: ${{ inputs.llm-api-key }}
+        LLM_CA_PEM: ${{ inputs.llm-ca-bundle }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        SERVICE_NAME: ${{ inputs.service-name }}
+        RELEASE_NAME: ${{ inputs.release-name }}
+        SCOPE_TYPE: ${{ inputs.scope-type }}
+        WAIT_SECONDS: ${{ inputs.wait-seconds }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        PYTHONDONTWRITEBYTECODE: "1"
+      run: |
+        set -u
+        if [ -n "$LLM_CA_PEM" ]; then
+          printf '%s\n' "$LLM_CA_PEM" > "$RUNNER_TEMP/llm-ca.pem"
+          export LLM_CA_BUNDLE="$RUNNER_TEMP/llm-ca.pem"
+        fi
+        cd "${{ github.action_path }}"
+        BRIEF="$RUNNER_TEMP/observe-brief.md"
+        uv run --no-project --with fastmcp --with requests python observe.py \
+          --service "$SERVICE_NAME" --release "$RELEASE_NAME" --scope-type "$SCOPE_TYPE" \
+          --wait-seconds "$WAIT_SECONDS" --fail-on "$FAIL_ON" --brief-path "$BRIEF"
