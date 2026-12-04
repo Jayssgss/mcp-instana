@@ -46,7 +46,7 @@ jobs:
           LLM_CA_PEM: ${{ secrets.LLM_CA_PEM }}
         run: |
           missing=""
-          for v in INSTANA_API_TOKEN INSTANA_BASE_URL LLM_BASE_URL LLM_MODEL LLM_API_KEY LLM_CA_PEM; do
+          for v in INSTANA_API_TOKEN INSTANA_BASE_URL LLM_BASE_URL LLM_MODEL LLM_API_KEY; do
             [ -n "${!v}" ] || missing="$missing $v"
           done
           if [ -n "$missing" ]; then

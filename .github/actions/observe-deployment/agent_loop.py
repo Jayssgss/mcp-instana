@@ -212,7 +212,9 @@ async def _loop(prompt: str, url: str, token: str, base_url: str, deadline: floa
             tokens += usage.get("total_tokens") or (
                 (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0))
             transcript.append({"t": now(), "type": "model", "content": msg["content"],
-                               "tool_calls": msg["tool_calls"], "usage": usage})
+                               "tool_calls": [{k: v for k, v in c.items() if k != "extra_content"}
+                                              for c in msg["tool_calls"]],
+                               "usage": usage})
             if tokens > limits["max_total_tokens"] or (
                     usage.get("prompt_tokens") or 0) > limits["max_context_tokens"]:
                 return _outcome(False, LIMIT_REACHED, f"token limit reached ({tokens} tokens used)")
@@ -230,7 +232,8 @@ async def _loop(prompt: str, url: str, token: str, base_url: str, deadline: floa
 
             messages.append({"role": "assistant", "content": msg["content"], "tool_calls": [
                 {"id": c["id"] or f"call_{i}", "type": "function",
-                 "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}}
+                 "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])},
+                 **({"extra_content": c["extra_content"]} if c.get("extra_content") else {})}
                 for i, c in enumerate(msg["tool_calls"])]})
 
             for i, call in enumerate(msg["tool_calls"]):

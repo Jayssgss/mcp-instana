@@ -129,6 +129,15 @@ def test_tool_calls_arguments_are_parsed(fake):
         {"id": "c1", "name": "manage_releases", "arguments": {"page_size": 1}}]
 
 
+def test_tool_call_extra_content_is_kept(fake):
+    extra = {"google": {"thought_signature": "sig"}}
+    fake.body = json.dumps(_reply(content=None, finish="tool_calls", tool_calls=[
+        {"id": "c1", "type": "function", "extra_content": extra,
+         "function": {"name": "manage_releases", "arguments": "{}"}}]))
+    out = _chat(fake)
+    assert out["ok"] and out["result"]["tool_calls"][0]["extra_content"] == extra
+
+
 def test_empty_arguments_become_empty_dict(fake):
     fake.body = json.dumps(_reply(tool_calls=[
         {"id": "c1", "function": {"name": "t", "arguments": ""}}]))

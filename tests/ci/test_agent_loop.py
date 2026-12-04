@@ -159,6 +159,19 @@ def test_tool_loop_returns_results_to_model(monkeypatch):
     assert '"events": [1, 2]' in second[-1]["content"]
 
 
+def test_extra_content_is_sent_back_but_not_transcribed(monkeypatch, tmp_path):
+    extra = {"google": {"thought_signature": "SIG-OPAQUE"}}
+    first = _calls(("manage_events", {"operation": "get_events"}))
+    first["result"]["tool_calls"][0]["extra_content"] = extra
+    client = _client(manage_events=_result({"results": {"success": True}}))
+    seen = _setup(monkeypatch, [first, _answer("done")], client)
+    path = tmp_path / "t.jsonl"
+    out = _run(transcript_path=str(path))
+    assert out["ok"]
+    assert seen[1]["messages"][-2]["tool_calls"][0]["extra_content"] == extra
+    assert "SIG-OPAQUE" not in path.read_text()
+
+
 def test_tools_are_converted_with_short_descriptions(monkeypatch):
     seen = _setup(monkeypatch, [_answer()], _client())
     _run()

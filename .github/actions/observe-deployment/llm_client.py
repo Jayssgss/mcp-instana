@@ -81,7 +81,12 @@ def _parse_tool_calls(raw: Any, api_key: str) -> Any:
                                     f"{str(args_text)[:200]}", api_key))
         if not isinstance(arguments, dict) or not fn.get("name"):
             return _outcome(False, INVALID_RESPONSE, "tool call has no name or non-object arguments")
-        parsed.append({"id": call.get("id"), "name": fn["name"], "arguments": arguments})
+        entry = {"id": call.get("id"), "name": fn["name"], "arguments": arguments}
+        # PoC (D-22 option A): Gemini 3 puts a thought_signature here and rejects the next
+        # turn without it. The final plan is option B (return the raw assistant message).
+        if call.get("extra_content"):
+            entry["extra_content"] = call["extra_content"]
+        parsed.append(entry)
     return parsed
 
 
